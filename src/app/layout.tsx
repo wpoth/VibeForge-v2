@@ -14,7 +14,7 @@ const spaceGrotesk = Space_Grotesk({
   subsets: ["latin"],
   variable: "--font-space-grotesk",
 });
-
+// metadata is used for SEO and social media sharing. It provides information about the page, such as the title, description, keywords, authors, and open graph data. This metadata can be used by search engines and social media platforms to display rich previews of the page when it is shared.
 export const metadata = {
   title: "VibeForge | AI Spotify Playlist Generator",
   description:
