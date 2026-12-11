@@ -9,7 +9,7 @@ export type AccentColor = {
   rgbaMedium: string;
   rgbaStrong: string;
 };
-
+// clamp a value between min and max (inclusive)
 function clamp(value: number, min = 0, max = 255) {
   return Math.min(max, Math.max(min, value));
 }
