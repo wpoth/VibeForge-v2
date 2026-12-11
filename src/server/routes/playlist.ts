@@ -1,60 +1,105 @@
+
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/server/auth/options";
+import { spotifyRequest } from "@/server/spotify/request";
+
+import {
+  ApiError,
+  handleApiError,
+} from "@/server/http/errors";
+
+type SpotifyArtist = {
+  name: string;
+};
+
+type SpotifyTrack = {
+  id?: string;
+  uri?: string;
+  name?: string;
+  artists?: SpotifyArtist[];
+  album?: unknown;
+};
+
+type SpotifyPlaylistItem = {
+  added_at?: string | null;
+  added_by?: {
+    id?: string;
+  } | null;
+  track?: SpotifyTrack | null;
+  item?: SpotifyTrack | null;
+};
+
+type SpotifyPlaylistResponse = {
+  id: string;
+  name: string;
+  snapshot_id: string;
+  tracks?: {
+    items?: SpotifyPlaylistItem[];
+  };
+  items?: {
+    items?: SpotifyPlaylistItem[];
+  };
+};
 
 export async function POST(req: Request) {
   try {
     const session = await getServerSession(authOptions);
-    const { playlistId } = await req.json();
 
     if (!session?.accessToken) {
-      return Response.json({ error: "No session" }, { status: 401 });
+      throw new ApiError(401, "Unauthorized");
     }
 
-    const res = await fetch(
-      `https://api.spotify.com/v1/playlists/${playlistId}`,
-      {
-        headers: {
-          Authorization: `Bearer ${session.accessToken}`,
-        },
-      }
-    );
+    const body = await req.json().catch(() => null);
+    const playlistId = body?.playlistId;
 
-    const data = await res.json();
-
-    if (!res.ok) {
-      return Response.json(
-        { error: true, spotify: data },
-        { status: res.status }
+    if (
+      typeof playlistId !== "string" ||
+      !playlistId.trim()
+    ) {
+      throw new ApiError(
+        400,
+        "Invalid or missing playlistId",
       );
     }
+
+    const data =
+      await spotifyRequest<SpotifyPlaylistResponse>(
+        session.accessToken,
+        `/playlists/${encodeURIComponent(playlistId)}`,
+      );
+
+    const items =
+      data.items?.items ??
+      data.tracks?.items ??
+      [];
 
     return Response.json({
       id: data.id,
       name: data.name,
       snapshot_id: data.snapshot_id,
-      items:
-        data.tracks?.items?.map((t: any, index: number) => ({
-          position: index,
-          added_at: t.added_at,
-          added_by: t.added_by,
-          track: {
-            id: t.track?.id ?? t.item?.id,
-            uri: t.track?.uri ?? t.item?.uri,
-            name: t.track?.name ?? t.item?.name,
-            artists:
-              (t.track?.artists ?? t.item?.artists)?.map((a: any) => ({
-                name: a.name,
-              })) ?? [],
-            album: t.track?.album ?? t.item?.album,
-          },
-        })) ?? [],
-    });
-  } catch (err: any) {
-    console.error(err);
 
-    return Response.json(
-      { error: true, message: err.message },
-      { status: 500 }
-    );
+      items: items.map((item, index) => {
+        const track = item.track ?? item.item;
+
+        return {
+          position: index,
+          added_at: item.added_at,
+          added_by: item.added_by,
+
+          track: {
+            id: track?.id,
+            uri: track?.uri,
+            name: track?.name,
+            artists:
+              track?.artists?.map((artist) => ({
+                name: artist.name,
+              })) ?? [],
+            album: track?.album,
+          },
+        };
+      }),
+    });
+  } catch (error: unknown) {
+    return handleApiError(error, "Spotify Playlist");
   }
 }

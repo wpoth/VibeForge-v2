@@ -1,8 +1,6 @@
-type SpotifyApiError = {
-  error?: {
-    message?: string;
-  };
-};
+import "server-only";
+
+import { spotifyRequest } from "./request";
 
 type SpotifyPagingResponse<T> = {
   items?: T[];
@@ -10,96 +8,30 @@ type SpotifyPagingResponse<T> = {
   total?: number;
   limit?: number;
   offset?: number;
-  error?: {
-    message?: string;
-  };
 };
 
-function getSpotifyErrorMessage(data: SpotifyApiError | unknown) {
-  if (
-    typeof data === "object" &&
-    data !== null &&
-    "error" in data &&
-    typeof data.error === "object" &&
-    data.error !== null &&
-    "message" in data.error &&
-    typeof data.error.message === "string"
-  ) {
-    return data.error.message;
-  }
+async function getAllPages<T>(
+  accessToken: string,
+  endpoint: string,
+): Promise<T[]> {
+  const items: T[] = [];
+  const visited = new Set<string>();
 
-  return JSON.stringify(data);
-}
-
-export async function getSpotifyProfile(accessToken: string) {
-  const res = await fetch("https://api.spotify.com/v1/me", {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-    },
-  });
-
-  const data = await res.json();
-
-  if (!res.ok) {
-    throw new Error(
-      `Failed to fetch Spotify profile: ${getSpotifyErrorMessage(data)}`,
-    );
-  }
-
-  return data;
-}
-
-export async function getUserPlaylists(accessToken: string) {
-  let url: string | null = "https://api.spotify.com/v1/me/playlists?limit=50";
-  const playlists: unknown[] = [];
+  let url: string | null = endpoint;
 
   while (url) {
-    const res = await fetch(url, {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    });
-
-    const data = (await res.json()) as SpotifyPagingResponse<unknown>;
-
-    if (!res.ok) {
-      throw new Error(
-        `Failed to fetch playlists: ${getSpotifyErrorMessage(data)}`,
-      );
+    if (visited.has(url)) {
+      throw new Error("Spotify pagination loop detected");
     }
+
+    visited.add(url);
+
+    const data: SpotifyPagingResponse<T> = await spotifyRequest<
+      SpotifyPagingResponse<T>
+    >(accessToken, url);
 
     if (!Array.isArray(data.items)) {
-      throw new Error("Invalid Spotify response: missing playlist items");
-    }
-
-    playlists.push(...data.items);
-    url = data.next ?? null;
-  }
-
-  return playlists;
-}
-
-export async function getPlaylistItems(accessToken: string, playlistId: string) {
-  const items: unknown[] = [];
-  let url: string | null = `https://api.spotify.com/v1/playlists/${playlistId}/items?limit=100`;
-
-  while (url) {
-    const res = await fetch(url, {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-      },
-    });
-
-    const data = (await res.json()) as SpotifyPagingResponse<unknown>;
-
-    if (!res.ok) {
-      throw new Error(
-        `Spotify error ${res.status}: ${getSpotifyErrorMessage(data)}`,
-      );
-    }
-
-    if (!Array.isArray(data.items)) {
-      throw new Error("Invalid Spotify response: missing playlist items");
+      throw new Error("Invalid Spotify response: missing items");
     }
 
     items.push(...data.items);
@@ -107,6 +39,24 @@ export async function getPlaylistItems(accessToken: string, playlistId: string) 
   }
 
   return items;
+}
+
+export async function getSpotifyProfile(accessToken: string) {
+  return spotifyRequest(accessToken, "/me");
+}
+
+export async function getUserPlaylists(accessToken: string) {
+  return getAllPages<unknown>(accessToken, "/me/playlists?limit=50");
+}
+
+export async function getPlaylistItems(
+  accessToken: string,
+  playlistId: string,
+) {
+  return getAllPages<unknown>(
+    accessToken,
+    `/playlists/${encodeURIComponent(playlistId)}/items?limit=100`,
+  );
 }
 
 export async function getSavedTracksPage({
@@ -121,55 +71,35 @@ export async function getSavedTracksPage({
   const safeLimit = Math.min(Math.max(limit, 1), 50);
   const safeOffset = Math.max(offset, 0);
 
-  const url = new URL("https://api.spotify.com/v1/me/tracks");
-  url.searchParams.set("limit", String(safeLimit));
-  url.searchParams.set("offset", String(safeOffset));
-
-  const res = await fetch(url, {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-    },
+  const params = new URLSearchParams({
+    limit: String(safeLimit),
+    offset: String(safeOffset),
   });
 
-  const data = (await res.json()) as SpotifyPagingResponse<unknown>;
-
-  if (!res.ok) {
-    throw new Error(
-      `Spotify error ${res.status}: ${getSpotifyErrorMessage(data)}`,
-    );
-  }
+  const data = await spotifyRequest<SpotifyPagingResponse<unknown>>(
+    accessToken,
+    `/me/tracks?${params.toString()}`,
+  );
 
   if (!Array.isArray(data.items)) {
     throw new Error("Invalid Spotify response: missing saved tracks");
   }
 
-  const total = data.total ?? data.items.length;
-  const nextOffset = data.next ? safeOffset + safeLimit : null;
-
   return {
     items: data.items,
-    total,
+    total: data.total ?? data.items.length,
     limit: safeLimit,
     offset: safeOffset,
-    nextOffset,
+    nextOffset: data.next ? safeOffset + safeLimit : null,
     hasMore: Boolean(data.next),
   };
 }
 
 export async function getSavedTrackCount(accessToken: string) {
-  const res = await fetch("https://api.spotify.com/v1/me/tracks?limit=1", {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-    },
-  });
-
-  const data = (await res.json()) as SpotifyPagingResponse<unknown>;
-
-  if (!res.ok) {
-    throw new Error(
-      `Spotify error ${res.status}: ${getSpotifyErrorMessage(data)}`,
-    );
-  }
+  const data = await spotifyRequest<SpotifyPagingResponse<unknown>>(
+    accessToken,
+    "/me/tracks?limit=1",
+  );
 
   return data.total ?? 0;
 }

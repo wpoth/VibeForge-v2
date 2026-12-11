@@ -1,14 +1,25 @@
+
+import { getServerSession } from "next-auth";
+import { authOptions } from "@/server/auth/options";
+
 import {
   LIKED_SONGS_PLAYLIST_ID,
   type SpotifyPlaylist,
 } from "@/shared/types/spotify";
-import { getSavedTrackCount } from "@/server/spotify/client";
+
+import {
+  getSpotifyProfile,
+  getUserPlaylists,
+  getSavedTrackCount,
+} from "@/server/spotify/client";
+
+import {
+  ApiError,
+  handleApiError,
+} from "@/server/http/errors";
 
 type SpotifyUserResponse = {
-  id?: string;
-  error?: {
-    message?: string;
-  };
+  id: string;
 };
 
 type SpotifyImage = {
@@ -22,121 +33,83 @@ type SpotifyPlaylistFromApi = {
   name: string;
   collaborative?: boolean;
   public?: boolean | null;
+
   owner?: {
     id?: string;
     display_name?: string;
   };
+
   images?: SpotifyImage[];
+
   external_urls?: {
     spotify?: string;
   };
+
   items?: {
     total?: number;
   };
+
   tracks?: {
     total?: number;
   };
 };
 
-type SpotifyPlaylistsResponse = {
-  items?: SpotifyPlaylistFromApi[];
-  next?: string | null;
-  error?: {
-    message?: string;
-  };
-};
-
-export async function POST(req: Request) {
+export async function POST() {
   try {
-    const body = await req.json();
-    const accessToken = body?.accessToken;
+    const session = await getServerSession(authOptions);
 
-    if (!accessToken) {
-      return Response.json(
-        {
-          error: true,
-          message: "Missing access token",
-        },
-        { status: 400 },
-      );
+    if (!session?.accessToken) {
+      throw new ApiError(401, "Unauthorized");
     }
 
-    const meRes: globalThis.Response = await fetch(
-      "https://api.spotify.com/v1/me",
-      {
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-        },
-      },
-    );
+    const accessToken = session.accessToken;
 
-    const meData = (await meRes.json()) as SpotifyUserResponse;
+    const [profile, playlists, likedSongsTotal] =
+      await Promise.all([
+        getSpotifyProfile(accessToken),
+        getUserPlaylists(accessToken),
 
-    if (!meRes.ok || !meData.id) {
-      return Response.json(
-        {
-          error: true,
-          message: meData?.error?.message ?? "Failed to fetch Spotify user",
-          details: meData,
-        },
-        { status: meRes.status },
-      );
-    }
+        getSavedTrackCount(accessToken).catch(() => {
+          console.warn(
+            "[Spotify] Could not load liked songs count",
+          );
 
-    const spotifyId = meData.id;
-    const allPlaylists: SpotifyPlaylistFromApi[] = [];
+          return 0;
+        }),
+      ]);
 
-    let url: string | null = "https://api.spotify.com/v1/me/playlists?limit=50";
+    const me = profile as SpotifyUserResponse;
 
-    while (url) {
-      const res: globalThis.Response = await fetch(url, {
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-        },
-      });
+    const allPlaylists =
+      playlists as SpotifyPlaylistFromApi[];
 
-      const data = (await res.json()) as SpotifyPlaylistsResponse;
-
-      if (!res.ok) {
-        return Response.json(
-          {
-            error: true,
-            message: data?.error?.message ?? "Failed to fetch playlists",
-            details: data,
-          },
-          { status: res.status },
-        );
-      }
-
-      allPlaylists.push(...(data.items ?? []));
-      url = data.next ?? null;
+    if (!me?.id) {
+      throw new ApiError(502, "Invalid Spotify profile");
     }
 
     const filtered = allPlaylists.filter((playlist) => {
-      const isOwner = playlist.owner?.id === spotifyId;
-      const isCollaborative = playlist.collaborative === true;
+      const isOwner = playlist.owner?.id === me.id;
+
+      const isCollaborative =
+        playlist.collaborative === true;
 
       return isOwner || isCollaborative;
     });
-
-    let likedSongsTotal = 0;
-
-    try {
-      likedSongsTotal = await getSavedTrackCount(accessToken);
-    } catch (error) {
-      console.warn("Could not load liked songs count:", error);
-    }
 
     const likedSongsPlaylist: SpotifyPlaylist = {
       id: LIKED_SONGS_PLAYLIST_ID,
       name: "Liked Songs",
       images: [],
+
       external_urls: {
-        spotify: "https://open.spotify.com/collection/tracks",
+        spotify:
+          "https://open.spotify.com/collection/tracks",
       },
+
       tracks: {
         total: likedSongsTotal,
       },
+
       isLikedSongs: true,
     };
 
@@ -145,15 +118,7 @@ export async function POST(req: Request) {
       total: filtered.length + 1,
       hidden: allPlaylists.length - filtered.length,
     });
-  } catch (error) {
-    console.error("Playlist route error:", error);
-
-    return Response.json(
-      {
-        error: true,
-        message: "Internal server error",
-      },
-      { status: 500 },
-    );
+  } catch (error: unknown) {
+    return handleApiError(error, "Spotify Playlists");
   }
 }
